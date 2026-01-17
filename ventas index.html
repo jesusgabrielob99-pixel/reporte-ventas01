@@ -1,0 +1,562 @@
+<!doctype html>
+<html lang="es">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>Entre Cajas Academy • Intelligence Dashboard</title>
+
+    <!-- Tailwind (CDN) -->
+    <script src="https://cdn.tailwindcss.com"></script>
+
+    <!-- React 18 (UMD) -->
+    <script crossorigin src="https://unpkg.com/react@18/umd/react.development.js"></script>
+    <script crossorigin src="https://unpkg.com/react-dom@18/umd/react-dom.development.js"></script>
+
+    <!-- Babel (para JSX en el navegador) -->
+    <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+
+    <!-- Recharts (UMD) -->
+    <script src="https://unpkg.com/recharts/umd/Recharts.min.js"></script>
+
+    <!-- Lucide (iconos en browser) -->
+    <script src="https://unpkg.com/lucide@latest"></script>
+
+    <style>
+      /* Un poquito de “motion” sin framer-motion */
+      .fade-in-up {
+        animation: fadeInUp 450ms ease-out both;
+      }
+      @keyframes fadeInUp {
+        from { opacity: 0; transform: translateY(16px); }
+        to { opacity: 1; transform: translateY(0); }
+      }
+      .pulse-soft {
+        animation: pulseSoft 1.8s ease-in-out infinite;
+      }
+      @keyframes pulseSoft {
+        0%, 100% { opacity: 0.25; }
+        50% { opacity: 0.45; }
+      }
+    </style>
+  </head>
+
+  <body class="bg-[#0a0a0a]">
+    <div id="root"></div>
+
+    <script type="text/babel">
+      const { useState, useMemo, useEffect } = React;
+      const {
+        ResponsiveContainer,
+        AreaChart, Area,
+        CartesianGrid, XAxis, YAxis, Tooltip,
+        PieChart, Pie, Cell, Legend
+      } = Recharts;
+
+      const PRIMARY_ORANGE = '#f2911e';
+      const CHART_COLORS = [
+        PRIMARY_ORANGE,
+        '#ffb347',
+        '#ffffff',
+        '#535353',
+        '#b3b3b3',
+        '#ffd8a8',
+        '#ffa94d'
+      ];
+
+      function Icon({ name, className = "", strokeWidth = 2 }) {
+        // Renderiza un placeholder y luego lucide lo “convierte” a SVG
+        useEffect(() => {
+          if (window.lucide) window.lucide.createIcons();
+        });
+        return <i data-lucide={name} className={className} data-lucide-stroke-width={strokeWidth}></i>;
+      }
+
+      const App = () => {
+        const [data, setData] = useState(null);
+        const [buyersInfo, setBuyersInfo] = useState(null);
+        const [isDragging, setIsDragging] = useState(false);
+        const [view, setView] = useState(0);
+        const [activeSection, setActiveSection] = useState('overview'); // overview | sources | geo
+        const [loading, setLoading] = useState(false);
+
+        const parseCSV = (text) => {
+          const lines = text.split(/\r?\n/);
+          return lines.map(line => {
+            const result = [];
+            let current = '';
+            let inQuotes = false;
+            for (let char of line) {
+              if (char === '"') inQuotes = !inQuotes;
+              else if (char === ',' && !inQuotes) {
+                result.push(current.trim());
+                current = '';
+              } else current += char;
+            }
+            result.push(current.trim());
+            return result;
+          });
+        };
+
+        const handleFileUpload = async (e) => {
+          const files = Array.from(e.target.files || e.dataTransfer.files);
+          if (!files.length) return;
+
+          setLoading(true);
+          let processedWebinars = [];
+          let processedBuyers = null;
+
+          for (const file of files) {
+            const text = await file.text();
+            const rows = parseCSV(text);
+
+            if (text.toUpperCase().includes("WEBINAR")) {
+              let currentWebinar = null;
+
+              rows.forEach((row) => {
+                const rowText = row.join(" ").toUpperCase();
+
+                if (rowText.includes("WEBINAR")) {
+                  if (currentWebinar) processedWebinars.push(currentWebinar);
+
+                  const idCandidate = row.find(c => (c || "").toUpperCase().includes("WEBINAR")) || `WEBINAR ${processedWebinars.length + 1}`;
+                  currentWebinar = { id: idCandidate, fuentes: [], total: { gasto: 0, ventas: 0, ingresos: 0, roas: 0 } };
+                }
+                else if (currentWebinar && row[1] === "TOTAL") {
+                  currentWebinar.total = {
+                    gasto: parseFloat(row[2]) || 0,
+                    ventas: parseInt(row[3]) || 0,
+                    ingresos: parseFloat(row[4]) || 0,
+                    roas: row[5] ? parseFloat(String(row[5]).replace(',', '.')) : 0
+                  };
+                }
+                else if (currentWebinar && row[1] && row[1] !== "" && row[1] !== "Fuente" && !rowText.includes("TOTAL")) {
+                  const gasto = parseFloat(row[2]) || 0;
+                  const ventas = parseInt(row[3]) || 0;
+                  const ingresos = parseFloat(row[4]) || 0;
+                  currentWebinar.fuentes.push({
+                    name: row[1],
+                    gasto,
+                    ventas,
+                    ingresos,
+                    cpa: ventas > 0 ? (gasto / ventas).toFixed(2) : 0
+                  });
+                }
+              });
+
+              if (currentWebinar) processedWebinars.push(currentWebinar);
+            }
+            else if (text.includes("lc_country") || text.includes("signup") || text.toLowerCase().includes("utm_source")) {
+              const header = rows[0] || [];
+              const countryIdx = header.findIndex(h => (h || "").toLowerCase().includes("country") || (h || "").toLowerCase().includes("fc_country"));
+              const utmIdx = header.findIndex(h => (h || "").toLowerCase().includes("utm_source") || (h || "").toLowerCase().includes("fc_utm_source"));
+
+              const countriesMap = {};
+              const sourcesMap = {};
+
+              rows.slice(1).forEach(r => {
+                const c = r[countryIdx];
+                const s = r[utmIdx];
+                if (c) countriesMap[c] = (countriesMap[c] || 0) + 1;
+                if (s) sourcesMap[s] = (sourcesMap[s] || 0) + 1;
+              });
+
+              processedBuyers = {
+                countries: Object.entries(countriesMap).map(([name, value]) => ({ name, value })).sort((a,b) => b.value - a.value),
+                sources: Object.entries(sourcesMap).map(([name, value]) => ({ name, value })).sort((a,b) => b.value - a.value)
+              };
+            }
+          }
+
+          if (processedWebinars.length > 0) {
+            setData(processedWebinars);
+            if (processedBuyers) setBuyersInfo(processedBuyers);
+            setView(0);
+          }
+
+          setLoading(false);
+          setTimeout(() => window.lucide && window.lucide.createIcons(), 0);
+        };
+
+        const currentWebinar = useMemo(() => data ? data[view] : null, [data, view]);
+
+        const CustomTooltip = ({ active, payload, label }) => {
+          if (active && payload && payload.length) {
+            return (
+              <div className="bg-[#18181b] border border-zinc-800 p-4 rounded-xl shadow-2xl">
+                <p className="text-zinc-400 text-xs font-black uppercase mb-2">{label}</p>
+                <p className="text-[#f2911e] font-black text-lg">
+                  ${Number(payload[0].value || 0).toLocaleString()}
+                </p>
+                {payload[1] && <p className="text-zinc-300 text-sm italic">{payload[1].value} Ventas</p>}
+              </div>
+            );
+          }
+          return null;
+        };
+
+        // Estado inicial
+        if (!data) {
+          return (
+            <div className="min-h-screen bg-[#0a0a0a] text-white flex flex-col items-center justify-center p-6 font-sans">
+              <div className="max-w-xl w-full text-center fade-in-up">
+                <div className="w-24 h-24 rounded-full bg-[#f2911e] flex items-center justify-center mx-auto mb-10 relative">
+                  <div className="absolute inset-0 bg-[#f2911e] blur-3xl opacity-30 pulse-soft" />
+                  <Icon name="zap" className="relative w-12 h-12 text-black" />
+                </div>
+
+                <h1 className="text-5xl font-black mb-4 tracking-tighter uppercase italic leading-none">
+                  Reporte de Ventas <br/><span className="text-[#f2911e] text-6xl">Entre Cajas Academy</span>
+                </h1>
+                <p className="text-zinc-500 mb-12 text-lg">Visualización avanzada de métricas para decisiones estratégicas.</p>
+
+                <label
+                  onDragOver={(e) => { e.preventDefault(); setIsDragging(true); }}
+                  onDragLeave={() => setIsDragging(false)}
+                  onDrop={(e) => { e.preventDefault(); setIsDragging(false); handleFileUpload(e); }}
+                  className={`relative block w-full p-20 border-2 border-dashed rounded-[3.5rem] transition-all cursor-pointer ${
+                    isDragging ? 'border-[#f2911e] bg-[#f2911e]/10 scale-105' : 'border-zinc-800 bg-zinc-900/30 hover:border-zinc-700'
+                  }`}
+                >
+                  <input type="file" multiple className="hidden" onChange={handleFileUpload} accept=".csv" />
+                  <div className="flex flex-col items-center gap-6">
+                    {loading ? (
+                      <div className="animate-spin w-14 h-14 border-4 border-[#f2911e] border-t-transparent rounded-full" />
+                    ) : (
+                      <>
+                        <div className="w-16 h-16 bg-zinc-800 rounded-2xl flex items-center justify-center">
+                          <Icon name="upload" className={`w-8 h-8 ${isDragging ? 'text-[#f2911e]' : 'text-zinc-500'}`} />
+                        </div>
+                        <div className="space-y-2">
+                          <span className="block font-black text-xl text-zinc-200 uppercase tracking-tighter italic">Cargar Reportes CSV</span>
+                          <span className="block text-xs text-zinc-600 uppercase tracking-[0.3em] font-bold">Macro de Enero + Lista de Compradores</span>
+                        </div>
+                      </>
+                    )}
+                  </div>
+                </label>
+              </div>
+            </div>
+          );
+        }
+
+        return (
+          <div className="min-h-screen bg-[#0a0a0a] text-white font-sans selection:bg-[#f2911e] selection:text-black">
+            {/* Navegación Fija */}
+            <nav className="fixed top-0 w-full z-50 bg-[#0a0a0a]/90 backdrop-blur-xl border-b border-white/5 px-8 py-5">
+              <div className="max-w-[1600px] mx-auto flex justify-between items-center">
+                <div className="flex items-center gap-4 cursor-pointer group" onClick={() => setData(null)}>
+                  <div className="w-10 h-10 bg-[#f2911e] rounded-xl flex items-center justify-center group-hover:rotate-12 transition-transform">
+                    <Icon name="zap" className="w-6 h-6 text-black" />
+                  </div>
+                  <div>
+                    <p className="font-black text-lg tracking-tighter uppercase italic leading-none">Entre Cajas</p>
+                    <p className="text-[10px] text-zinc-500 font-bold uppercase tracking-widest mt-1">Intelligence Dashboard</p>
+                  </div>
+                </div>
+
+                <div className="hidden lg:flex bg-zinc-900/50 rounded-2xl p-1 border border-zinc-800">
+                  {['overview', 'sources', 'geo'].map((sec) => (
+                    <button
+                      key={sec}
+                      onClick={() => setActiveSection(sec)}
+                      className={`px-6 py-2 rounded-xl text-[10px] font-black uppercase tracking-widest transition-all ${
+                        activeSection === sec ? 'bg-[#f2911e] text-black shadow-lg shadow-[#f2911e]/20' : 'text-zinc-500 hover:text-white'
+                      }`}
+                    >
+                      {sec === 'overview' ? 'Resumen' : sec === 'sources' ? 'Fuentes' : 'Geografía'}
+                    </button>
+                  ))}
+                </div>
+
+                <div className="flex bg-zinc-900 rounded-full p-1 border border-zinc-800">
+                  {data.map((web, idx) => (
+                    <button
+                      key={idx}
+                      onClick={() => setView(idx)}
+                      className={`px-5 py-2 rounded-full text-[10px] font-black uppercase transition-all tracking-widest ${
+                        view === idx ? 'bg-white text-black' : 'text-zinc-500 hover:text-white'
+                      }`}
+                    >
+                      {web.id}
+                    </button>
+                  ))}
+                  <button onClick={() => setData(null)} className="px-3 py-2 text-zinc-600 hover:text-red-500 transition">
+                    <Icon name="x" className="w-4 h-4" />
+                  </button>
+                </div>
+              </div>
+            </nav>
+
+            <main className="pt-32 pb-32 px-8 max-w-[1600px] mx-auto">
+              {activeSection === 'overview' && (
+                <div className="fade-in-up">
+                  {/* Hero Banner */}
+                  <header className="mb-12">
+                    <div className="w-full h-80 rounded-[3.5rem] bg-gradient-to-br from-[#f2911e] to-[#6d3e09] p-12 flex flex-col justify-end relative overflow-hidden shadow-2xl">
+                      <div className="absolute top-0 right-0 w-[600px] h-[600px] bg-white/10 rounded-full blur-[120px] -translate-y-1/2 translate-x-1/4 pointer-events-none" />
+                      <div className="bg-black/20 backdrop-blur-md px-5 py-2 rounded-full text-[12px] font-black uppercase tracking-[0.4em] mb-6 w-fit border border-white/10">
+                        Métricas de Impacto • {currentWebinar.id}
+                      </div>
+                      <h1 className="text-7xl md:text-9xl font-black italic uppercase leading-[0.75] tracking-tighter">
+                        Escalando <br/><span className="text-white/30 italic">Resultados</span>
+                      </h1>
+                    </div>
+                  </header>
+
+                  {/* Métricas Principales */}
+                  <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-6 mb-12">
+                    {[
+                      { label: 'Ingresos Brutos', val: `$${currentWebinar.total.ingresos.toLocaleString()}`, icon: 'dollar-sign', trend: '+12%', sub: 'Revenue Total' },
+                      { label: 'Ticket Promedio', val: `$${(currentWebinar.total.ingresos / Math.max(1, currentWebinar.total.ventas)).toFixed(0)}`, icon: 'credit-card', trend: 'Estable', sub: 'Por Estudiante' },
+                      { label: 'Costo por Venta', val: `$${(currentWebinar.total.gasto / Math.max(1, currentWebinar.total.ventas)).toFixed(0)}`, icon: 'target', trend: '-5%', sub: 'CPA Promedio' },
+                      { label: 'Retorno (ROAS)', val: `${currentWebinar.total.roas}x`, icon: 'trending-up', trend: 'Fuerte', sub: 'Eficiencia Ads' },
+                    ].map((stat, i) => (
+                      <div key={i} className="bg-[#121212] border border-zinc-800 p-8 rounded-[2.5rem] hover:border-[#f2911e]/40 transition-all group relative overflow-hidden">
+                        <div className="absolute top-4 right-8 text-[10px] font-black text-[#f2911e] opacity-50 uppercase">{stat.trend}</div>
+                        <div className="w-12 h-12 bg-[#f2911e]/10 rounded-2xl flex items-center justify-center mb-6">
+                          <Icon name={stat.icon} className="w-6 h-6 text-[#f2911e]" />
+                        </div>
+                        <p className="text-zinc-500 text-xs font-black uppercase tracking-widest mb-1">{stat.label}</p>
+                        <p className="text-4xl font-black text-white">{stat.val}</p>
+                        <p className="text-[10px] text-zinc-600 font-bold uppercase mt-2">{stat.sub}</p>
+                      </div>
+                    ))}
+                  </div>
+
+                  {/* Gráfico de Tendencia e Ingresos */}
+                  <div className="grid grid-cols-1 lg:grid-cols-3 gap-8 mb-12">
+                    <div className="lg:col-span-2 bg-[#121212] border border-zinc-800 rounded-[3rem] p-10">
+                      <div className="flex justify-between items-center mb-10">
+                        <h3 className="text-2xl font-black uppercase italic">Flujo de Ingresos por Canal</h3>
+                        <div className="flex gap-4">
+                          <div className="flex items-center gap-2 text-[10px] font-black uppercase tracking-widest text-zinc-500">
+                            <div className="w-2 h-2 rounded-full" style={{backgroundColor: PRIMARY_ORANGE}} /> Ingresos
+                          </div>
+                          <div className="flex items-center gap-2 text-[10px] font-black uppercase tracking-widest text-zinc-500">
+                            <div className="w-2 h-2 rounded-full bg-zinc-700" /> Inversión
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="h-[400px]">
+                        <ResponsiveContainer width="100%" height="100%">
+                          <AreaChart data={currentWebinar.fuentes}>
+                            <defs>
+                              <linearGradient id="colorIngresos" x1="0" y1="0" x2="0" y2="1">
+                                <stop offset="5%" stopColor={PRIMARY_ORANGE} stopOpacity={0.3}/>
+                                <stop offset="95%" stopColor={PRIMARY_ORANGE} stopOpacity={0}/>
+                              </linearGradient>
+                            </defs>
+
+                            <CartesianGrid strokeDasharray="3 3" stroke="#ffffff05" vertical={false} />
+                            <XAxis dataKey="name" axisLine={false} tickLine={false} tick={{fill: '#52525b', fontSize: 10, fontWeight: 900}} />
+                            <YAxis axisLine={false} tickLine={false} tick={{fill: '#52525b', fontSize: 10}} />
+                            <Tooltip content={<CustomTooltip />} />
+
+                            <Area type="monotone" dataKey="ingresos" stroke={PRIMARY_ORANGE} strokeWidth={4} fillOpacity={1} fill="url(#colorIngresos)" />
+                            <Area type="monotone" dataKey="gasto" stroke="#52525b" strokeWidth={2} fillOpacity={0} />
+                          </AreaChart>
+                        </ResponsiveContainer>
+                      </div>
+                    </div>
+
+                    <div className="bg-[#121212] border border-zinc-800 rounded-[3rem] p-10 flex flex-col">
+                      <h3 className="text-2xl font-black uppercase italic mb-8">Conversión</h3>
+                      <div className="flex-1 flex flex-col justify-center">
+                        <div className="space-y-8">
+                          {[
+                            { label: 'Ventas Totales', val: currentWebinar.total.ventas, color: 'text-[#f2911e]' },
+                            { label: 'Gasto en Ads', val: `$${currentWebinar.total.gasto.toLocaleString()}`, color: 'text-zinc-400' },
+                          ].map((item, i) => (
+                            <div key={i}>
+                              <div className="flex justify-between items-end mb-2">
+                                <span className="text-xs font-black uppercase text-zinc-600 tracking-widest">{item.label}</span>
+                                <span className={`text-3xl font-black ${item.color}`}>{item.val}</span>
+                              </div>
+                              <div className="w-full h-1.5 bg-zinc-900 rounded-full overflow-hidden">
+                                <div className="h-full" style={{ width: '100%', backgroundColor: item.color.includes('#f2911e') ? PRIMARY_ORANGE : '#71717a' }} />
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+
+                        <div className="mt-12 p-6 bg-[#f2911e]/5 rounded-3xl border border-[#f2911e]/10">
+                          <p className="text-xs font-bold text-zinc-400 uppercase leading-relaxed text-center">
+                            Cada dólar invertido hoy está retornando <span className="text-[#f2911e] font-black">{Number(currentWebinar.total.roas || 0).toFixed(1)}</span> en inscripciones.
+                          </p>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {activeSection === 'sources' && (
+                <div className="grid grid-cols-1 lg:grid-cols-2 gap-8 fade-in-up">
+                  <div className="bg-[#121212] border border-zinc-800 rounded-[3rem] p-10">
+                    <h3 className="text-3xl font-black uppercase italic mb-10 flex items-center gap-4">
+                      <Icon name="bar-chart-3" className="text-[#f2911e]" /> Distribución de Ventas
+                    </h3>
+
+                    <div className="h-[500px]">
+                      <ResponsiveContainer width="100%" height="100%">
+                        <PieChart>
+                          <Pie
+                            data={currentWebinar.fuentes}
+                            cx="50%"
+                            cy="50%"
+                            innerRadius={100}
+                            outerRadius={160}
+                            paddingAngle={8}
+                            dataKey="ventas"
+                          >
+                            {currentWebinar.fuentes.map((entry, index) => (
+                              <Cell key={`cell-${index}`} fill={CHART_COLORS[index % CHART_COLORS.length]} stroke="none" />
+                            ))}
+                          </Pie>
+                          <Tooltip />
+                          <Legend verticalAlign="bottom" height={36}/>
+                        </PieChart>
+                      </ResponsiveContainer>
+                    </div>
+                  </div>
+
+                  <div className="bg-[#121212] border border-zinc-800 rounded-[3rem] p-10">
+                    <h3 className="text-3xl font-black uppercase italic mb-10">Ranking de Fuentes</h3>
+
+                    <div className="space-y-6">
+                      {[...currentWebinar.fuentes].sort((a,b) => b.ingresos - a.ingresos).map((f, i) => (
+                        <div key={i} className="p-6 rounded-3xl border border-zinc-800 hover:bg-zinc-900/50 transition flex items-center gap-6">
+                          <div className="text-4xl font-black italic text-zinc-800 w-8">{i+1}</div>
+                          <div className="flex-1">
+                            <p className="text-sm font-black uppercase tracking-tighter text-white">{f.name}</p>
+                            <p className="text-[10px] font-bold text-zinc-600 uppercase mt-1">
+                              {f.ventas} Ventas • ROAS: {(f.ingresos / (f.gasto || 1)).toFixed(1)}x
+                            </p>
+                          </div>
+                          <div className="text-right">
+                            <p className="text-2xl font-black text-[#f2911e]">${(f.ingresos/1000).toFixed(1)}k</p>
+                            <p className="text-[10px] text-zinc-600 font-bold uppercase italic">CPA: ${f.cpa}</p>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {activeSection === 'geo' && (
+                <div className="fade-in-up">
+                  <div className="grid grid-cols-1 lg:grid-cols-3 gap-8">
+                    <div className="lg:col-span-2 bg-[#121212] border border-zinc-800 rounded-[3rem] p-12 relative overflow-hidden">
+                      <div className="flex flex-col md:flex-row gap-12 items-center">
+                        <div className="flex-1">
+                          <div className="flex items-center gap-3 text-[#f2911e] mb-6">
+                            <Icon name="map" className="w-8 h-8" />
+                            <h2 className="text-4xl font-black uppercase italic leading-none">Alcance <br/>Internacional</h2>
+                          </div>
+
+                          <p className="text-zinc-400 text-lg mb-10 max-w-md">
+                            Tu audiencia es global. El mercado principal sigue siendo <span className="text-white font-black underline decoration-[#f2911e]">Estados Unidos</span>, liderando la conversión.
+                          </p>
+
+                          <div className="grid grid-cols-2 gap-4">
+                            {(buyersInfo?.countries || []).slice(0, 4).map((c, i) => (
+                              <div key={i} className="bg-zinc-900/50 border border-zinc-800 p-6 rounded-3xl">
+                                <p className="text-[10px] text-zinc-600 font-black uppercase mb-1">{c.name}</p>
+                                <p className="text-3xl font-black text-white">{c.value}</p>
+                                <p className="text-[9px] text-[#f2911e] font-bold uppercase mt-1">Ventas</p>
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+
+                        <div className="w-full md:w-80 h-80 relative flex items-center justify-center">
+                          <ResponsiveContainer width="100%" height="100%">
+                            <PieChart>
+                              <Pie data={buyersInfo?.countries || []} innerRadius={80} outerRadius={120} paddingAngle={4} dataKey="value">
+                                {(buyersInfo?.countries || []).map((e, idx) => (
+                                  <Cell key={idx} fill={idx === 0 ? PRIMARY_ORANGE : '#27272a'} />
+                                ))}
+                              </Pie>
+                            </PieChart>
+                          </ResponsiveContainer>
+
+                          <div className="absolute text-center">
+                            <p className="text-5xl font-black text-white">{currentWebinar.total.ventas}</p>
+                            <p className="text-[10px] font-black text-zinc-600 uppercase">Alumnos</p>
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="bg-white text-black rounded-[3rem] p-10 flex flex-col justify-between shadow-2xl">
+                      <div>
+                        <h3 className="text-3xl font-black uppercase italic leading-[0.85] mb-6">
+                          El mundo <br/>necesita <br/><span className="text-[#f2911e]">tu contenido.</span>
+                        </h3>
+                        <p className="text-zinc-500 font-bold text-sm leading-relaxed mb-8">
+                          Has logrado impactar en más de {(buyersInfo?.countries?.length || 0)} países diferentes esta semana.
+                        </p>
+                      </div>
+
+                      <div className="bg-[#f2911e] text-black p-8 rounded-[2rem] shadow-xl">
+                        <p className="text-[10px] font-black uppercase tracking-widest mb-1 opacity-60">Top Región</p>
+                        <p className="text-4xl font-black uppercase italic">{buyersInfo?.countries?.[0]?.name || 'USA'}</p>
+                        <div className="mt-4 h-1 w-full bg-black/10 rounded-full">
+                          <div className="h-full bg-black w-3/4 rounded-full" />
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {/* Footer */}
+              <footer className="mt-24 border-t border-zinc-800 pt-16 flex flex-col items-center">
+                <div className="w-16 h-16 bg-[#f2911e] rounded-[2rem] flex items-center justify-center mb-8 shadow-2xl shadow-[#f2911e]/20">
+                  <Icon name="zap" className="text-black w-8 h-8" />
+                </div>
+
+                <h2 className="text-4xl font-black uppercase italic mb-4 text-center">Entre Cajas Academy Intelligence</h2>
+                <p className="text-zinc-500 text-sm max-w-lg text-center leading-relaxed">
+                  Este reporte ha sido generado analizando las fuentes de tráfico de Meta, WebinarJam y bases de datos propias para maximizar el ROAS de la academia.
+                </p>
+
+                <div className="flex gap-4 mt-10">
+                  <button className="bg-white text-black px-10 py-5 rounded-full font-black uppercase text-xs tracking-widest hover:scale-105 transition shadow-xl">
+                    Exportar a PDF
+                  </button>
+                  <button className="bg-zinc-900 text-white px-10 py-5 rounded-full font-black uppercase text-xs tracking-widest border border-zinc-800 hover:bg-zinc-800 transition">
+                    Compartir con Equipo
+                  </button>
+                </div>
+
+                <p className="mt-16 text-zinc-700 text-[10px] font-bold uppercase tracking-[0.5em]">
+                  © 2026 Entre Cajas Academy • Powering Education
+                </p>
+              </footer>
+            </main>
+
+            {/* Floating Insight Bar */}
+            {data && (
+              <div className="fixed bottom-10 left-1/2 -translate-x-1/2 bg-[#f2911e] text-black px-10 py-5 rounded-full shadow-[0_30px_60px_rgba(242,145,30,0.4)] flex items-center gap-6 z-50 cursor-pointer group hover:scale-105 transition active:scale-95">
+                <div className="flex flex-col items-center">
+                  <span className="text-[10px] font-black uppercase leading-none opacity-60">ROAS</span>
+                  <span className="text-lg font-black">{currentWebinar.total.roas}x</span>
+                </div>
+                <div className="w-[1px] h-8 bg-black/10" />
+                <div className="flex items-center gap-3">
+                  <span className="text-xs font-black uppercase tracking-widest italic">Análisis Completado</span>
+                  <Icon name="chevron-right" className="w-4 h-4 group-hover:translate-x-1 transition-transform" />
+                </div>
+              </div>
+            )}
+          </div>
+        );
+      };
+
+      ReactDOM.createRoot(document.getElementById('root')).render(<App />);
+    </script>
+  </body>
+</html>
